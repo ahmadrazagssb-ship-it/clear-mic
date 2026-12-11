@@ -16,7 +16,7 @@ jobs:
 
       - name: Extract ClearMic project archive
         run: |
-          unzip -q ClearMic-GitHub-Cloud-Build.zip
+          unzip -q ClearMic-Android-Oboe.zip
           test -f ClearMic-Android/app/build.gradle.kts
 
       - name: Set up JDK 17
