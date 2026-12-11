@@ -1,5 +1,5 @@
 name: Build ClearMic Installable APK
-# Rebuild trigger enabled
+# Build APK and publish a direct APK download release
 
 on:
   workflow_dispatch:
@@ -7,7 +7,7 @@ on:
     branches: [main]
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-apk:
@@ -57,3 +57,14 @@ jobs:
           path: ClearMic-Android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish direct APK download
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: clear-mic-latest
+          name: ClearMic Latest APK
+          make_latest: true
+          files: ClearMic-Android/app/build/outputs/apk/debug/*.apk
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
