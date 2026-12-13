@@ -125,8 +125,8 @@ print("Disabled idle UI polling and stabilized the microphone meter accessible n
 # actually starts recording, karaoke playback, or live monitoring.
 vm_source = view_model.read_text(encoding="utf-8")
 vm_source = vm_source.replace(
-    "    private var meterJob: Job? = null\\n",
-    "    private var meterJob: Job? = null\\n    private var audioEngineStarted = false\\n",
+    "    private var meterJob: Job? = null\n",
+    "    private var meterJob: Job? = null\n    private var audioEngineStarted = false\n",
     1
 )
 vm_source = vm_source.replace("""            if (_uiState.value.hasRecordPermission) {
@@ -251,13 +251,13 @@ if old not in vm_source: raise SystemExit("Monitoring toggle block not found")
 vm_source = vm_source.replace(old, new, 1)
 
 vm_source = vm_source.replace(
-    "            ClearMicNativeBridge.nativeStopEngine()\\n            stopMeterLoop()",
-    "            ClearMicNativeBridge.nativeStopEngine()\\n            audioEngineStarted = false\\n            stopMeterLoop()",
+    "            ClearMicNativeBridge.nativeStopEngine()\n            stopMeterLoop()",
+    "            ClearMicNativeBridge.nativeStopEngine()\n            audioEngineStarted = false\n            stopMeterLoop()",
     1
 )
 vm_source = vm_source.replace(
-    "        ClearMicNativeBridge.nativeStopEngine()\\n        headsetManager.stopListening()",
-    "        ClearMicNativeBridge.nativeStopEngine()\\n        audioEngineStarted = false\\n        headsetManager.stopListening()",
+    "        ClearMicNativeBridge.nativeStopEngine()\n        headsetManager.stopListening()",
+    "        ClearMicNativeBridge.nativeStopEngine()\n        audioEngineStarted = false\n        headsetManager.stopListening()",
     1
 )
 if "syncEngineWithHeadset(" in vm_source:
