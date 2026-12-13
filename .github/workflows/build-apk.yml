@@ -37,6 +37,7 @@ jobs:
           python3 scripts/fix_accessibility.py
           grep -q 'semantics(mergeDescendants = true)' ClearMic-Android/app/src/main/java/com/clearmic/app/ui/ClearMicApp.kt
           ! grep -q 'announceForAccessibility' ClearMic-Android/app/src/main/java/com/clearmic/app/ui/ClearMicApp.kt
+          grep -q 'Do not publish Compose state while the app is idle' ClearMic-Android/app/src/main/java/com/clearmic/app/ui/ClearMicViewModel.kt
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
