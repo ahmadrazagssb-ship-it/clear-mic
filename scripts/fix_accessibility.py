@@ -106,7 +106,7 @@ new_loop = """    private fun startMeterLoop() {
     }
 
 """
-vm_source = vm_source.substring(0, start) + new_loop + vm_source.substring(end)
+vm_source = vm_source[:start] + new_loop + vm_source[end:]
 view_model.write_text(vm_source, encoding="utf-8")
 
 # Keep the meter's accessible name stable; expose the changing level as its
