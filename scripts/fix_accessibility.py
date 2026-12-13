@@ -31,13 +31,82 @@ source = source.replace(announcement, "")
 path.write_text(source, encoding="utf-8")
 print(f"Updated {old_count} semantics modifiers; removed duplicate announcement path.")
 
-# The input meter previously pushed a new Compose UI state every 50 ms even
-# while idle. That is 20 updates per second and can churn TalkBack's node tree.
+# The old meter loop published a new UI state every 50 ms even while idle.
+# That repeatedly invalidated the entire Compose screen and made TalkBack's
+# accessibility tree expensive to traverse. Poll only while audio work is active.
 view_model = Path("ClearMic-Android/app/src/main/java/com/clearmic/app/ui/ClearMicViewModel.kt")
 vm_source = view_model.read_text(encoding="utf-8")
-if "delay(50L)" not in vm_source:
-    raise SystemExit("Expected 50 ms meter polling interval was not found")
-vm_source = vm_source.replace("delay(50L)", "delay(200L)", 1)
+start_marker = "    private fun startMeterLoop() {"
+end_marker = "    private fun stopMeterLoop() {"
+start = vm_source.find(start_marker)
+end = vm_source.find(end_marker, start)
+if start < 0 or end < 0:
+    raise SystemExit("Could not locate complete meter loop in ClearMicViewModel.kt")
+new_loop = """    private fun startMeterLoop() {
+        if (meterJob?.isActive == true) return
+        meterJob = viewModelScope.launch {
+            while (isActive) {
+                val current = _uiState.value
+                val voiceRecording = current.voicePhase == RecordingPhase.RECORDING
+                val karaokeRecording = current.karaokePhase == RecordingPhase.RECORDING
+                val karaokePlaying = current.isKaraokePlaying
+                val monitoring = current.liveMonitoringEnabled
+
+                // Do not publish Compose state while the app is idle. This keeps
+                // TalkBack's accessibility tree stable during normal navigation.
+                if (!voiceRecording && !karaokeRecording && !karaokePlaying && !monitoring) {
+                    delay(500L)
+                    continue
+                }
+
+                val inputActive = voiceRecording || karaokeRecording || monitoring
+                val level = if (inputActive) {
+                    ClearMicNativeBridge.nativeGetInputLevel().coerceIn(0f, 1f)
+                } else {
+                    current.inputMeterLevel
+                }
+                val voiceDuration = if (voiceRecording) {
+                    ClearMicNativeBridge.nativeGetVoiceRecordedDurationMs()
+                } else {
+                    current.voiceElapsedMs
+                }
+                val karaokeDuration = if (karaokeRecording) {
+                    ClearMicNativeBridge.nativeGetKaraokeRecordedDurationMs()
+                } else {
+                    current.karaokeElapsedMs
+                }
+                val karaokePosition = if (karaokePlaying) {
+                    ClearMicNativeBridge.nativeGetKaraokePositionMs()
+                } else {
+                    current.karaokePositionMs
+                }
+                val stillPlaying = if (karaokePlaying) {
+                    ClearMicNativeBridge.nativeIsKaraokePlaying()
+                } else {
+                    false
+                }
+
+                _uiState.update { old ->
+                    if (old.inputMeterLevel == level &&
+                        old.voiceElapsedMs == voiceDuration &&
+                        old.karaokeElapsedMs == karaokeDuration &&
+                        old.karaokePositionMs == karaokePosition &&
+                        old.isKaraokePlaying == stillPlaying
+                    ) old else old.copy(
+                        inputMeterLevel = level,
+                        voiceElapsedMs = voiceDuration,
+                        karaokeElapsedMs = karaokeDuration,
+                        karaokePositionMs = karaokePosition,
+                        isKaraokePlaying = stillPlaying
+                    )
+                }
+                delay(250L)
+            }
+        }
+    }
+
+"""
+vm_source = vm_source.substring(0, start) + new_loop + vm_source.substring(end)
 view_model.write_text(vm_source, encoding="utf-8")
 
 # Keep the meter's accessible name stable; expose the changing level as its
