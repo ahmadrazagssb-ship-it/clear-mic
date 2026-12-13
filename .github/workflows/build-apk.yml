@@ -39,6 +39,9 @@ jobs:
           ! grep -q 'announceForAccessibility' ClearMic-Android/app/src/main/java/com/clearmic/app/ui/ClearMicApp.kt
           grep -q 'Do not publish Compose state while the app is idle' ClearMic-Android/app/src/main/java/com/clearmic/app/ui/ClearMicViewModel.kt
 
+      - name: Inspect recording save flow
+        run: python3 scripts/inspect_save_flow.py
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
