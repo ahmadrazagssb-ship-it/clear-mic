@@ -28,6 +28,9 @@ jobs:
           git apply --check ClearMic-Android-Oboe-fixes.patch
           git apply ClearMic-Android-Oboe-fixes.patch
           grep -q 'Capture callback runs on the microphone stream itself' ClearMic-Android/app/src/main/cpp/ClearMicAudioEngine.cpp
+          git apply --check ClearMic-Android-Oboe-hardening.patch
+          git apply ClearMic-Android-Oboe-hardening.patch
+          grep -q 'copyTo(destFile, overwrite = false)' ClearMic-Android/app/src/main/java/com/clearmic/app/audio/RecordingRepository.kt
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
