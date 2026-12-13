@@ -30,3 +30,24 @@ source = source.replace(announcement, "")
 
 path.write_text(source, encoding="utf-8")
 print(f"Updated {old_count} semantics modifiers; removed duplicate announcement path.")
+
+# The input meter previously pushed a new Compose UI state every 50 ms even
+# while idle. That is 20 updates per second and can churn TalkBack's node tree.
+view_model = Path("ClearMic-Android/app/src/main/java/com/clearmic/app/ui/ClearMicViewModel.kt")
+vm_source = view_model.read_text(encoding="utf-8")
+if "delay(50L)" not in vm_source:
+    raise SystemExit("Expected 50 ms meter polling interval was not found")
+vm_source = vm_source.replace("delay(50L)", "delay(200L)", 1)
+view_model.write_text(vm_source, encoding="utf-8")
+
+# Keep the meter's accessible name stable; expose the changing level as its
+# value/state rather than rewriting its name on every meter refresh.
+meter_old = '''contentDescription = "Mic input level ${(state.inputMeterLevel * 100).roundToInt()} percent"'''
+meter_new = '''contentDescription = "Microphone input level"
+                                    stateDescription = "${(state.inputMeterLevel * 100).roundToInt()} percent"'''
+if meter_old not in source:
+    raise SystemExit("Expected dynamic microphone meter description was not found")
+source = source.replace(meter_old, meter_new)
+path.write_text(source, encoding="utf-8")
+print("Reduced meter UI polling from 20 to 5 updates per second and stabilized its accessible name.")
+
