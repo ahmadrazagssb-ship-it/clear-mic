@@ -24,6 +24,7 @@ jobs:
 
       - name: Apply independent microphone capture fix
         run: |
+          sed -i '${/^$/d;}' ClearMic-Android-Oboe-fixes.patch
           git apply --check ClearMic-Android-Oboe-fixes.patch
           git apply ClearMic-Android-Oboe-fixes.patch
           grep -q 'Capture callback runs on the microphone stream itself' ClearMic-Android/app/src/main/cpp/ClearMicAudioEngine.cpp
