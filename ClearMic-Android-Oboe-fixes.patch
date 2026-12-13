@@ -163,7 +163,7 @@
                  const float recL = std::tanh((processedVoice + mL * smoothedMusicGain_) * 0.92f);
                  const float recR = std::tanh((processedVoice + mR * smoothedMusicGain_) * 0.92f);
                  const uint32_t nextK1 = (kWrite + 1) & kRingBufferMask;
-@@ -650,21 +670,17 @@
+@@ -650,20 +670,16 @@
          }
      }
  
