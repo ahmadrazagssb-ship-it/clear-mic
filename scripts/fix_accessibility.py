@@ -120,3 +120,149 @@ source = source.replace(meter_old, meter_new)
 path.write_text(source, encoding="utf-8")
 print("Disabled idle UI polling and stabilized the microphone meter accessible name.")
 
+# Do not start the native audio engine merely because a wired headset is
+# connected or microphone permission is granted. Start it only when the user
+# actually starts recording, karaoke playback, or live monitoring.
+vm_source = view_model.read_text(encoding="utf-8")
+vm_source = vm_source.replace(
+    "    private var meterJob: Job? = null\\n",
+    "    private var meterJob: Job? = null\\n    private var audioEngineStarted = false\\n",
+    1
+)
+vm_source = vm_source.replace("""            if (_uiState.value.hasRecordPermission) {
+                syncEngineWithHeadset(headset)
+            }
+""", "", 1)
+vm_source = vm_source.replace("""            syncEngineWithHeadset(_uiState.value.headsetState)
+""", "", 1)
+vm_source = vm_source.replace("""        if (_uiState.value.hasRecordPermission) {
+            syncEngineWithHeadset(headset)
+        }
+""", "", 1)
+
+sync_start = vm_source.find("    private fun syncEngineWithHeadset(headset: WiredHeadsetState) {")
+apply_start = vm_source.find("    private fun applyAllDspParameters() {", sync_start)
+if sync_start < 0 or apply_start < 0:
+    raise SystemExit("Could not locate automatic headset engine startup function")
+engine_helper = """    private fun ensureAudioEngine(): Boolean {
+        if (audioEngineStarted) return true
+        val state = _uiState.value
+        if (!state.headsetState.isConnected || !state.hasRecordPermission) return false
+        val started = ClearMicNativeBridge.nativeStartEngine(
+            state.headsetState.inputDeviceId,
+            state.headsetState.outputDeviceId
+        )
+        if (!started) return false
+        audioEngineStarted = true
+        applyAllDspParameters()
+        val latency = ClearMicNativeBridge.nativeGetLiveLatencyMs()
+        _uiState.update { it.copy(liveLatencyMs = latency) }
+        startMeterLoop()
+        return true
+    }
+
+"""
+vm_source = vm_source[:sync_start] + engine_helper + vm_source[apply_start:]
+
+old = """            val ok = ClearMicNativeBridge.nativeStartVoiceRecording(draft.absolutePath)
+            if (ok) {
+"""
+new = """            if (!ensureAudioEngine()) {
+                draft.delete()
+                _uiState.update { it.copy(statusAnnouncement = "Could not start external microphone audio engine") }
+                return@launch
+            }
+            val ok = ClearMicNativeBridge.nativeStartVoiceRecording(draft.absolutePath)
+            if (ok) {
+"""
+if old not in vm_source: raise SystemExit("Voice recording start call not found")
+vm_source = vm_source.replace(old, new, 1)
+
+old = """        viewModelScope.launch(Dispatchers.IO) {
+            if (!state.isKaraokePlaying) {
+                ClearMicNativeBridge.nativePlayKaraoke()
+            }
+            val ok = ClearMicNativeBridge.nativeStartKaraokeRecording(draft.absolutePath)
+"""
+new = """        viewModelScope.launch(Dispatchers.IO) {
+            if (!ensureAudioEngine()) {
+                draft.delete()
+                _uiState.update { it.copy(statusAnnouncement = "Could not start external microphone audio engine") }
+                return@launch
+            }
+            if (!state.isKaraokePlaying) {
+                ClearMicNativeBridge.nativePlayKaraoke()
+            }
+            val ok = ClearMicNativeBridge.nativeStartKaraokeRecording(draft.absolutePath)
+"""
+if old not in vm_source: raise SystemExit("Karaoke recording start block not found")
+vm_source = vm_source.replace(old, new, 1)
+
+old = """        repository.stopPlayback()
+        ClearMicNativeBridge.nativePlayKaraoke()
+        _uiState.update {
+            it.copy(
+                isKaraokePlaying = true,
+                statusAnnouncement = "Playing karaoke ${state.karaokeFileName}"
+            )
+        }
+"""
+new = """        viewModelScope.launch(Dispatchers.IO) {
+            if (!ensureAudioEngine()) {
+                _uiState.update { it.copy(statusAnnouncement = "Could not start external audio engine") }
+                return@launch
+            }
+            repository.stopPlayback()
+            ClearMicNativeBridge.nativePlayKaraoke()
+            _uiState.update {
+                it.copy(
+                    isKaraokePlaying = true,
+                    statusAnnouncement = "Playing karaoke ${state.karaokeFileName}"
+                )
+            }
+        }
+"""
+if old not in vm_source: raise SystemExit("Karaoke playback block not found")
+vm_source = vm_source.replace(old, new, 1)
+
+old = """    fun toggleLiveMonitoring() {
+        val next = !_uiState.value.liveMonitoringEnabled
+        ClearMicNativeBridge.nativeSetLiveMonitoring(next)
+        _uiState.update {
+            it.copy(liveMonitoringEnabled = next, statusAnnouncement = if (next) "Live Monitoring On" else "Live Monitoring Off")
+        }
+    }
+"""
+new = """    fun toggleLiveMonitoring() {
+        val next = !_uiState.value.liveMonitoringEnabled
+        viewModelScope.launch(Dispatchers.IO) {
+            if (next && !ensureAudioEngine()) {
+                _uiState.update { it.copy(statusAnnouncement = "Could not start external audio engine") }
+                return@launch
+            }
+            ClearMicNativeBridge.nativeSetLiveMonitoring(next)
+            _uiState.update {
+                it.copy(liveMonitoringEnabled = next, statusAnnouncement = if (next) "Live Monitoring On" else "Live Monitoring Off")
+            }
+        }
+    }
+"""
+if old not in vm_source: raise SystemExit("Monitoring toggle block not found")
+vm_source = vm_source.replace(old, new, 1)
+
+vm_source = vm_source.replace(
+    "            ClearMicNativeBridge.nativeStopEngine()\\n            stopMeterLoop()",
+    "            ClearMicNativeBridge.nativeStopEngine()\\n            audioEngineStarted = false\\n            stopMeterLoop()",
+    1
+)
+vm_source = vm_source.replace(
+    "        ClearMicNativeBridge.nativeStopEngine()\\n        headsetManager.stopListening()",
+    "        ClearMicNativeBridge.nativeStopEngine()\\n        audioEngineStarted = false\\n        headsetManager.stopListening()",
+    1
+)
+if "syncEngineWithHeadset(" in vm_source:
+    raise SystemExit("An automatic syncEngineWithHeadset call remains")
+view_model.write_text(vm_source, encoding="utf-8")
+print("Changed audio engine startup to on-demand only; headset connection alone no longer opens the microphone engine.")
+
+
