@@ -118,5 +118,5 @@ if meter_old not in source:
     raise SystemExit("Expected dynamic microphone meter description was not found")
 source = source.replace(meter_old, meter_new)
 path.write_text(source, encoding="utf-8")
-print("Reduced meter UI polling from 20 to 5 updates per second and stabilized its accessible name.")
+print("Disabled idle UI polling and stabilized the microphone meter accessible name.")
 
