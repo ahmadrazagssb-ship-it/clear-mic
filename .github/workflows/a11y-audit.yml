@@ -1,0 +1,19 @@
+name: Temporary ClearMic accessibility audit
+on:
+  push:
+    branches: [main]
+jobs:
+  inspect-accessibility:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract and inspect UI sources
+        run: |
+          unzip -q ClearMic-Android-Oboe.zip
+          find ClearMic-Android/app/src/main/java -type f \( -name '*.kt' -o -name '*.java' \) | sort
+          echo '===== ACCESSIBILITY SEARCH ====='
+          grep -RniE 'contentDescription|semantics|clearAndSetSemantics|mergeDescendants|traversalIndex|focusable|clickable|pointerInput|detectHorizontalDragGestures|Canvas\(|IconButton|FloatingActionButton|Button\(|Modifier\.clickable|enabled\s*=' ClearMic-Android/app/src/main/java || true
+          for f in $(find ClearMic-Android/app/src/main/java -type f -name '*.kt' | sort); do
+            echo "===== SOURCE: $f ====="
+            cat "$f"
+          done
