@@ -1,0 +1,190 @@
+--- a/ClearMic-Android/app/src/main/cpp/ClearMicAudioEngine.h
++++ b/ClearMic-Android/app/src/main/cpp/ClearMicAudioEngine.h
+@@ -138,6 +138,8 @@
+     static constexpr int32_t kEchoBufferSize = 48000;
+     static constexpr int32_t kRingBufferSize = 262144;
+     static constexpr int32_t kRingBufferMask = kRingBufferSize - 1;
++    static constexpr uint32_t kMonitorBufferSize = 16384;
++    static constexpr uint32_t kMonitorBufferMask = kMonitorBufferSize - 1;
+ 
+     static constexpr int32_t kNumCombs = 4;
+     static constexpr int32_t kNumAllpass = 2;
+@@ -155,6 +157,10 @@
+ 
+     std::shared_ptr<oboe::AudioStream> inputStream_;
+     std::shared_ptr<oboe::AudioStream> outputStream_;
++    // SPSC microphone-to-headphone queue. Input capture never waits for output.
++    std::array<float, kMonitorBufferSize> monitorRing_{};
++    std::atomic<uint32_t> monitorWriteIdx_{0};
++    std::atomic<uint32_t> monitorReadIdx_{0};
+ 
+     int32_t sampleRate_ = 48000;
+     int32_t lastInputDeviceId_ = -1;
+--- a/ClearMic-Android/app/src/main/cpp/ClearMicAudioEngine.cpp
++++ b/ClearMic-Android/app/src/main/cpp/ClearMicAudioEngine.cpp
+@@ -290,8 +290,10 @@
+     }
+ 
+     resetDspState();
++    monitorReadIdx_.store(0, std::memory_order_relaxed);
++    monitorWriteIdx_.store(0, std::memory_order_relaxed);
+ 
+-    // Direct Monitoring Output Stream (Engine 2): try AAudio LowLatency Exclusive -> Shared fallback
++    // Optional monitoring output stream (Engine 2): try AAudio LowLatency Exclusive -> Shared fallback
+     oboe::AudioStreamBuilder outBuilder;
+     outBuilder.setDirection(oboe::Direction::Output)
+         ->setAudioApi(oboe::AudioApi::AAudio)
+@@ -333,8 +335,10 @@
+         ->setFormat(oboe::AudioFormat::Float)
+         ->setChannelCount(oboe::ChannelCount::Mono)
+         ->setSampleRate(sampleRate_)
+-        ->setInputPreset(oboe::InputPreset::Unprocessed)
+-        ->setDeviceId(wiredInputDeviceId);
++        ->setInputPreset(oboe::InputPreset::Generic)
++        ->setDeviceId(wiredInputDeviceId)
++        ->setDataCallback(this)
++        ->setErrorCallback(this);
+ 
+     res = inBuilder.openStream(inputStream_);
+     if (res != oboe::Result::OK || !inputStream_) {
+@@ -569,29 +573,48 @@
+ }
+ 
+ oboe::DataCallbackResult ClearMicAudioEngine::onAudioReady(
+-    oboe::AudioStream* /*audioStream*/,
++    oboe::AudioStream* audioStream,
+     void* audioData,
+     int32_t numFrames) {
+-    auto* outputBuffer = static_cast<float*>(audioData);
+-    const int32_t framesToProcess = std::min(numFrames, kMaxScratchFrames);
+-
+-    if (eqDirty_.exchange(false, std::memory_order_acquire)) {
+-        updateEqCoefficients();
++    if (audioStream == nullptr || audioData == nullptr || numFrames <= 0) {
++        return oboe::DataCallbackResult::Continue;
+     }
+ 
+-    int32_t framesRead = 0;
+-    if (inputStream_ && inputStream_->getState() == oboe::StreamState::Started) {
+-        auto readResult = inputStream_->read(inputScratch_.data(), framesToProcess, 0);
+-        if (readResult) {
+-            framesRead = readResult.value();
++    // The output callback only drains optional monitoring audio. It never reads
++    // the microphone stream, so recording is independent of headphone playback.
++    if (audioStream->getDirection() == oboe::Direction::Output) {
++        auto* out = static_cast<float*>(audioData);
++        const bool monitor = liveMonitoringEnabled_.load(std::memory_order_relaxed);
++        uint32_t read = monitorReadIdx_.load(std::memory_order_relaxed);
++        const uint32_t write = monitorWriteIdx_.load(std::memory_order_acquire);
++        if (!monitor) {
++            // Discard queued monitor samples while monitoring is disabled.
++            read = write;
++        }
++        for (int32_t i = 0; i < numFrames; ++i) {
++            float sample = 0.0f;
++            if (monitor && read != write) {
++                sample = monitorRing_[read];
++                read = (read + 1) & kMonitorBufferMask;
++            }
++            out[i * 2] = sample;
++            out[i * 2 + 1] = sample;
+         }
++        monitorReadIdx_.store(read, std::memory_order_release);
++        return oboe::DataCallbackResult::Continue;
+     }
+ 
++    // Capture callback runs on the microphone stream itself. This is the
++    // authoritative source for voice and karaoke recording, regardless of
++    // whether live monitoring is enabled or an output callback is delayed.
++    auto* input = static_cast<const float*>(audioData);
++    const int32_t frames = std::min(numFrames, kMaxScratchFrames);
++    if (eqDirty_.exchange(false, std::memory_order_acquire)) updateEqCoefficients();
++
+     const float targetMicGain = micVolume_.load(std::memory_order_relaxed);
+     const float targetVoiceGain = voiceVolume_.load(std::memory_order_relaxed);
+     const float targetMusicGain = musicVolume_.load(std::memory_order_relaxed);
+     const bool monitor = liveMonitoringEnabled_.load(std::memory_order_relaxed);
+-
+     const bool capVoice = voiceRecording_.load(std::memory_order_relaxed) &&
+                           !voicePaused_.load(std::memory_order_relaxed);
+     const bool capKar = karaokeRecording_.load(std::memory_order_relaxed) &&
+@@ -602,27 +625,28 @@
+     uint32_t kWrite = karaokeWriteIdx_.load(std::memory_order_relaxed);
+     const uint32_t kRead = karaokeReadIdx_.load(std::memory_order_acquire);
+     int64_t karFrame = karaokeRecFrame_.load(std::memory_order_relaxed);
+-
++    uint32_t monWrite = monitorWriteIdx_.load(std::memory_order_relaxed);
++    const uint32_t monRead = monitorReadIdx_.load(std::memory_order_acquire);
+     float sumSquares = 0.0f;
+ 
+-    for (int32_t i = 0; i < framesToProcess; ++i) {
+-        const float rawMic = (i < framesRead) ? inputScratch_[i] : 0.0f;
++    for (int32_t i = 0; i < frames; ++i) {
++        const float rawMic = std::isfinite(input[i]) ? input[i] : 0.0f;
+         sumSquares += rawMic * rawMic;
+-
+         smoothedMicGain_ += 0.005f * (targetMicGain - smoothedMicGain_);
+         smoothedVoiceGain_ += 0.005f * (targetVoiceGain - smoothedVoiceGain_);
+         smoothedMusicGain_ += 0.005f * (targetMusicGain - smoothedMusicGain_);
+-
+         const float dryVocal = rawMic * smoothedMicGain_ * smoothedVoiceGain_;
+ 
+-        // DIRECT MONITORING: Zero effects, zero delay, raw headset mic -> wired headset earphone
+-        const float outSample = monitor ? std::tanh(dryVocal) : 0.0f;
+-        outputBuffer[i * 2] = outSample;
+-        outputBuffer[i * 2 + 1] = outSample;
++        if (monitor) {
++            const uint32_t next = (monWrite + 1) & kMonitorBufferMask;
++            if (next != monRead) {
++                monitorRing_[monWrite] = std::tanh(dryVocal);
++                monWrite = next;
++            }
++        }
+ 
+         if (capVoice || capKar) {
+             const float processedVoice = processEffectsSample(dryVocal);
+-
+             if (capVoice) {
+                 const uint32_t nextV = (vWrite + 1) & kRingBufferMask;
+                 if (nextV != vRead) {
+@@ -630,13 +654,9 @@
+                     vWrite = nextV;
+                 }
+             }
+-
+             if (capKar) {
+-                float mL = 0.0f;
+-                float mR = 0.0f;
+-                if (musicEngine_.isPlaying()) {
+-                    musicEngine_.copyKaraokeMixFrame(karFrame++, mL, mR);
+-                }
++                float mL = 0.0f, mR = 0.0f;
++                if (musicEngine_.isPlaying()) musicEngine_.copyKaraokeMixFrame(karFrame++, mL, mR);
+                 const float recL = std::tanh((processedVoice + mL * smoothedMusicGain_) * 0.92f);
+                 const float recR = std::tanh((processedVoice + mR * smoothedMusicGain_) * 0.92f);
+                 const uint32_t nextK1 = (kWrite + 1) & kRingBufferMask;
+@@ -650,21 +670,17 @@
+         }
+     }
+ 
+-    if (framesToProcess < numFrames) {
+-        std::fill(outputBuffer + framesToProcess * 2, outputBuffer + numFrames * 2, 0.0f);
+-    }
+-
+     if (capVoice) {
+         voiceWriteIdx_.store(vWrite, std::memory_order_release);
+-        voiceSamples_.fetch_add(framesToProcess, std::memory_order_relaxed);
++        voiceSamples_.fetch_add(frames, std::memory_order_relaxed);
+     }
+     if (capKar) {
+         karaokeRecFrame_.store(karFrame, std::memory_order_release);
+         karaokeWriteIdx_.store(kWrite, std::memory_order_release);
+-        karaokeSamples_.fetch_add(framesToProcess, std::memory_order_relaxed);
++        karaokeSamples_.fetch_add(frames, std::memory_order_relaxed);
+     }
+-
+-    currentRmsLevel_.store(std::sqrt(sumSquares / std::max(1, framesToProcess)), std::memory_order_relaxed);
++    if (monitor) monitorWriteIdx_.store(monWrite, std::memory_order_release);
++    currentRmsLevel_.store(std::sqrt(sumSquares / std::max(1, frames)), std::memory_order_relaxed);
+     return oboe::DataCallbackResult::Continue;
+ }
